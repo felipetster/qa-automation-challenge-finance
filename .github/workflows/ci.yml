@@ -1,0 +1,221 @@
+name: CI – Test Suite
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ────────────────────────────────────────────────────────────────
+  # Backend: Unit Tests
+  # ────────────────────────────────────────────────────────────────
+  backend-unit:
+    name: Backend – Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout tests repo
+        uses: actions/checkout@v4
+        with:
+          path: tests
+
+      - name: Checkout application repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.APP_REPO }}   # ex: org/minhasfinancas-app
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        working-directory: tests/backend
+        run: dotnet restore
+
+      - name: Build
+        working-directory: tests/backend
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Run unit tests
+        working-directory: tests/backend
+        run: |
+          dotnet test MinhasFinancas.Tests.Unit \
+            --no-build \
+            --configuration Release \
+            --logger "trx;LogFileName=unit-results.trx" \
+            --collect:"XPlat Code Coverage"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: tests/backend/**/unit-results.trx
+
+  # ────────────────────────────────────────────────────────────────
+  # Backend: Integration Tests
+  # ────────────────────────────────────────────────────────────────
+  backend-integration:
+    name: Backend – Integration Tests
+    runs-on: ubuntu-latest
+    needs: backend-unit
+
+    steps:
+      - name: Checkout tests repo
+        uses: actions/checkout@v4
+        with:
+          path: tests
+
+      - name: Checkout application repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.APP_REPO }}
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        working-directory: tests/backend
+        run: dotnet restore
+
+      - name: Build
+        working-directory: tests/backend
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Run integration tests
+        working-directory: tests/backend
+        run: |
+          dotnet test MinhasFinancas.Tests.Integration \
+            --no-build \
+            --configuration Release \
+            --logger "trx;LogFileName=integration-results.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: tests/backend/**/integration-results.trx
+
+  # ────────────────────────────────────────────────────────────────
+  # Frontend: Vitest Unit Tests
+  # ────────────────────────────────────────────────────────────────
+  frontend-unit:
+    name: Frontend – Vitest Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout tests repo
+        uses: actions/checkout@v4
+        with:
+          path: tests
+
+      - name: Checkout application repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.APP_REPO }}
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: tests/frontend/package.json
+
+      - name: Install dependencies
+        working-directory: tests/frontend
+        run: npm ci
+
+      - name: Run Vitest
+        working-directory: tests/frontend
+        run: npm run test:unit
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: tests/frontend/coverage
+
+  # ────────────────────────────────────────────────────────────────
+  # Frontend: Playwright E2E Tests
+  # ────────────────────────────────────────────────────────────────
+  frontend-e2e:
+    name: Frontend – Playwright E2E
+    runs-on: ubuntu-latest
+    needs: [backend-integration, frontend-unit]
+
+    steps:
+      - name: Checkout tests repo
+        uses: actions/checkout@v4
+        with:
+          path: tests
+
+      - name: Checkout application repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.APP_REPO }}
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+
+      - name: Setup .NET 8 (for API)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install frontend deps (app)
+        working-directory: app/web
+        run: npm ci
+
+      - name: Install test deps
+        working-directory: tests/frontend
+        run: npm ci
+
+      - name: Install Playwright browsers
+        working-directory: tests/frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Start API
+        working-directory: app/api
+        run: |
+          dotnet run --project MinhasFinancas.API \
+            --urls http://localhost:3000 &
+          echo "Waiting for API..."
+          npx wait-on http://localhost:3000/health --timeout 30000
+
+      - name: Start frontend
+        working-directory: app/web
+        run: |
+          npm run build
+          npm run preview -- --port 5173 &
+          echo "Waiting for frontend..."
+          npx wait-on http://localhost:5173 --timeout 30000
+
+      - name: Run Playwright tests
+        working-directory: tests/frontend
+        env:
+          BASE_URL: http://localhost:5173
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: tests/frontend/playwright-report
+          retention-days: 7
